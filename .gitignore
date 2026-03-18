@@ -1,0 +1,30 @@
+# Backend
+backend/wsserver
+
+# Flutter/Dart/Pub
+.dart_tool/
+.packages
+build/
+.pub-cache/
+.pub/
+/build/
+*.DS_Store
+
+# Android
+client/android/.gradle
+client/android/app/build
+client/android/local.properties
+*.jks
+*.keystore
+
+# iOS/macOS
+client/ios/Pods/
+client/ios/.symlinks/
+client/ios/Flutter/Flutter.framework
+client/ios/Flutter/Flutter.podspec
+client/macos/Flutter/ephemeral/
+client/macos/Pods/
+
+# Web, Windows, Linux
+client/linux/flutter/ephemeral/
+client/windows/flutter/ephemeral/
