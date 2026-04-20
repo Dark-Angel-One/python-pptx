@@ -1,67 +1,38 @@
-# Resilient P2P Messenger
+# Локальный Telegram Бот для распознавания таблиц (OCR)
 
-A highly resilient messenger designed for closed groups (e.g., a school class), capable of operating under strict network censorship or without internet access entirely.
+Полностью локальный OCR-бот для сохранения структуры таблиц из скриншотов. Бот принимает изображения, распознает их с помощью EasyOCR и OpenCV, динамически восстанавливает колонки на основе отступов (gaps) между текстом и отправляет в ответ отформатированную таблицу и JSON файл.
 
-## Key Features
+Бот также автоматически сохраняет оригинальные изображения и распознанные JSON файлы локально в папку `dataset/`, чтобы вы могли использовать их в будущем для дообучения модели (Fine-tuning) и достижения идеальной хирургической точности распознавания для ваших специфических таблиц/скриншотов.
 
-1. **Standard Network Routing**: Centralized fallback using a lightweight Go-based WebSocket server that doesn't store message history.
-2. **Censorship Bypass**: Integrated support (via service stubs) for Xray/sing-box logic to dynamically negotiate and switch between VLESS/Shadowsocks configurations.
-3. **Offline Mode**: A Bluetooth Low Energy (BLE) / Nearby Connections mesh network that relays messages locally device-to-device.
-4. **Local-first Storage**: The server acts purely as a message broker. All history, media, and keys are stored securely in local SQLite databases.
+## Установка и запуск
 
-## Architecture
-
-The project is structured as a monorepo containing two main components:
-
-- `/backend`: The central WebSocket broker written in Go.
-  - Designed for a weak VPS environment (low memory footprint, stateless message routing).
-  - Uses `gorilla/websocket` for real-time communication.
-- `/client`: The frontend cross-platform application written in Flutter.
-  - Supports Android 14+ and Windows Desktop.
-  - Contains service interfaces for Network (WebSocket), Bypass (Xray/sing-box), and Bluetooth Mesh (BLE P2P).
-
-## Getting Started
-
-### Backend (Go)
-
-1. Navigate to the backend folder:
+1. **Установите зависимости:**
+   Для работы бота требуется Python 3 и системные пакеты для OpenCV:
    ```bash
-   cd backend
-   ```
-2. Build and run locally:
-   ```bash
-   go build -o server .
-   ./server
-   ```
-   The WebSocket server will start on port `8080`.
-
-3. **Deploy via Docker**:
-   Build the minimal footprint scratch image:
-   ```bash
-   docker build -t resilient-broker .
-   docker run -p 8080:8080 resilient-broker
+   sudo apt-get update
+   sudo apt-get install -y libgl1 libglib2.0-0
+   pip install -r requirements.txt
    ```
 
-### Client (Flutter)
+2. **Получите токен бота:**
+   Создайте бота в Telegram через [@BotFather](https://t.me/BotFather) и скопируйте предоставленный токен.
 
-1. Ensure Flutter is installed and set up correctly.
-2. Navigate to the client folder:
+3. **Запустите бота:**
+   Экспортируйте токен в переменные окружения и запустите скрипт:
    ```bash
-   cd client
-   ```
-3. Get dependencies:
-   ```bash
-   flutter pub get
-   ```
-4. Run the application:
-   ```bash
-   flutter run
+   export TELEGRAM_BOT_TOKEN="Ваш_Токен_Здесь"
+   python3 bot.py
    ```
 
-## Development Roadmap
+## Использование бота
 
-The current state is the foundational architecture. The next major components to implement are:
+Откройте вашего бота в Telegram и отправьте команду `/start`. Затем отправьте ему скриншоты. Бот обработает изображение и вернет данные в виде текстовой таблицы и JSON файла, сохраняя колонки и строки.
 
-- [ ] Implementing the true BLE Mesh using `flutter_nearby_connections` or similar libraries.
-- [ ] Integrating the `sing-box` or `xray-core` libraries via method channels for bypassing censorship.
-- [ ] Setting up the local SQLite database (`sqflite`) and integrating end-to-end encryption (e.g., using `libsodium` or the Signal protocol).
+## Дообучение (Fine-tuning) для хирургической точности
+
+EasyOCR основан на PyTorch. Так как вы собираете базу данных из скриншотов в папке `dataset`, когда у вас накопится достаточно изображений (например, от 100 скриншотов), вы сможете дообучить OCR для достижения 100% точности на ваших данных (никах, цифрах и специфичных шрифтах).
+
+Инструкция для дообучения EasyOCR:
+1. Возьмите сохраненные изображения из `dataset/`.
+2. В JSON файлах поправьте руками любые мелкие ошибки OCR, чтобы создать идеальную `ground_truth` разметку.
+3. Используйте [официальный репозиторий EasyOCR](https://github.com/JaidedAI/EasyOCR) (раздел `Trainer`), чтобы запустить дообучение на вашем кастомном датасете.
