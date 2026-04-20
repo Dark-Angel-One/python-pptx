@@ -1,10 +1,7 @@
 import sys
 import json
 import os
-import asyncio
-from datetime import datetime
-from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
+import argparse
 import easyocr
 import cv2
 import pandas as pd
@@ -14,19 +11,19 @@ import numpy as np
 DATASET_DIR = "dataset"
 os.makedirs(DATASET_DIR, exist_ok=True)
 
-print("Loading OCR models (this may take a moment)...")
-reader = easyocr.Reader(['ru', 'en'])
-print("Models loaded successfully.")
-
 def extract_structured_data(image_path):
+    print("Loading OCR models (this may take a moment)...")
+    reader = easyocr.Reader(['ru', 'en'])
+    print("Models loaded successfully.")
+
     img = cv2.imread(image_path)
     if img is None:
         raise ValueError("Could not read the image.")
 
     # We resize the image to improve OCR accuracy
-    img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    img_resized = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
 
-    results = reader.readtext(img)
+    results = reader.readtext(img_resized)
 
     data = []
     for (bbox, text, prob) in results:
@@ -42,6 +39,8 @@ def extract_structured_data(image_path):
             'center_y': center_y,
             'left': x_min,
             'right': x_max,
+            'top': y_min,
+            'bottom': y_max,
             'prob': prob
         })
 
@@ -55,14 +54,17 @@ def extract_structured_data(image_path):
     df = df.sort_values(['center_y', 'center_x'])
     rows = []
     current_row = []
-    current_y = -1
-    y_threshold = 25 # Threshold for row grouping
+    current_y = None
+    y_threshold = 20 # Threshold for row grouping
 
     for _, row in df.iterrows():
         y = row['center_y']
-        if current_y == -1 or abs(y - current_y) <= y_threshold:
+        if current_y is None or abs(y - current_y) <= y_threshold:
             current_row.append(row)
-            if current_y == -1: current_y = y
+            if current_y is None:
+                current_y = y
+            else:
+                current_y = sum(r['center_y'] for r in current_row) / len(current_row)
         else:
             rows.append(current_row)
             current_row = [row]
@@ -72,105 +74,129 @@ def extract_structured_data(image_path):
 
     structured_data = []
 
-    # General table reconstruction based on gaps between words
-    for row in rows:
-        row = sorted(row, key=lambda x: x['left'])
+    # To maintain tabular structure, we align words to dynamically found column centers
+    all_centers = []
+    for r in rows:
+        for word in r:
+            all_centers.append(word['center_x'])
 
-        row_cols = []
-        last_right = 0
-        current_col_text = ""
-
-        for word in row:
-            left = word['left']
-
-            # If there's a significant gap between the last word and this one, treat it as a new column
-            if last_right > 0 and left - last_right > 40:
-                if current_col_text:
-                    row_cols.append(current_col_text.strip())
-                current_col_text = word['text']
+    all_centers = sorted(all_centers)
+    clusters = []
+    if all_centers:
+        current_cluster = [all_centers[0]]
+        for x in all_centers[1:]:
+            if x - current_cluster[-1] < 60: # 60 pixels threshold works decently
+                current_cluster.append(x)
             else:
-                if current_col_text:
-                    current_col_text += " " + word['text']
-                else:
-                    current_col_text = word['text']
+                clusters.append(sum(current_cluster)/len(current_cluster))
+                current_cluster = [x]
+        clusters.append(sum(current_cluster)/len(current_cluster))
 
-            last_right = word['right']
+    for r in rows:
+        # Sort the words inside the row by X
+        r = sorted(r, key=lambda x: x['left'])
 
-        if current_col_text:
-            row_cols.append(current_col_text.strip())
+        col_texts = ["" for _ in range(len(clusters))]
+        for word in r:
+            distances = [abs(word['center_x'] - c) for c in clusters]
+            min_idx = distances.index(min(distances))
 
-        if row_cols:
-            structured_data.append(row_cols)
+            if col_texts[min_idx]:
+                col_texts[min_idx] += " " + word['text']
+            else:
+                col_texts[min_idx] = word['text']
+
+        structured_data.append(col_texts)
+
+    # Clean empty columns to match original table shape better
+    if structured_data:
+        cols_to_keep = []
+        for c in range(len(clusters)):
+            if any(row[c].strip() for row in structured_data):
+                cols_to_keep.append(c)
+
+        cleaned_data = []
+        for row in structured_data:
+            cleaned_data.append([row[c] for c in cols_to_keep])
+        return cleaned_data
 
     return structured_data
 
-def format_data_for_telegram(data):
+def format_data_for_cli(data):
     if not data:
         return "Не удалось распознать таблицу"
 
+    # Calculate max width for each column
+    max_cols = max(len(row) for row in data)
+    col_widths = [0] * max_cols
+    for row in data:
+        for i, col in enumerate(row):
+            if i < max_cols:
+                col_widths[i] = max(col_widths[i], len(str(col)))
+
     lines = []
     for row in data:
-        lines.append(" | ".join(row))
+        formatted_row = []
+        for i, col in enumerate(row):
+            formatted_row.append(str(col).ljust(col_widths[i]))
+        lines.append(" | ".join(formatted_row))
 
-    return "```\n" + "\n".join(lines) + "\n```"
+    return "\n".join(lines)
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "Привет! Отправь мне скриншот таблицы, и я распознаю его и сохраню структуру.\n"
-        "Скриншоты также сохраняются локально для последующего дообучения бота до идеальной точности."
-    )
+def main():
+    parser = argparse.ArgumentParser(description="Local OCR Bot for extracting tabular data from images.")
+    parser.add_argument("image_path", help="Path to the image file to process")
+    parser.add_argument("-o", "--output", help="Path to save the output file (default: output.txt or output.json depending on format)", default=None)
+    parser.add_argument("-f", "--format", choices=["json", "text", "csv"], default="text", help="Output format (default: text)")
 
-async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.message.from_user
-    photo_file = await update.message.photo[-1].get_file()
+    args = parser.parse_args()
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    file_id = update.message.message_id
-
-    # Save the original image in the dataset folder for future training
-    original_img_path = os.path.join(DATASET_DIR, f"image_{timestamp}_{file_id}.jpg")
-    await photo_file.download_to_drive(original_img_path)
-
-    await update.message.reply_text("Обрабатываю скриншот...")
-
-    try:
-        # Extract data offloaded to thread pool so it doesn't block event loop
-        data = await asyncio.to_thread(extract_structured_data, original_img_path)
-
-        # Save JSON output to dataset for future fine-tuning comparisons
-        json_path = os.path.join(DATASET_DIR, f"data_{timestamp}_{file_id}.json")
-        with open(json_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-
-        # Reply to user
-        formatted_text = format_data_for_telegram(data)
-
-        if formatted_text == "Не удалось распознать таблицу":
-            await update.message.reply_text(formatted_text)
-            return
-
-        # Telegram has a 4096 character limit per message
-        if len(formatted_text) > 4000:
-             await update.message.reply_text("Результат слишком большой, отправляю только файл.")
-        else:
-             await update.message.reply_text(formatted_text, parse_mode='MarkdownV2')
-
-        await update.message.reply_document(document=open(json_path, 'rb'), filename=f"table_{timestamp}.json")
-
-    except Exception as e:
-        await update.message.reply_text(f"Произошла ошибка при распознавании: {e}")
-
-if __name__ == '__main__':
-    TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
-    if not TOKEN:
-        print("Error: TELEGRAM_BOT_TOKEN environment variable not set.")
-        print("Please set it with: export TELEGRAM_BOT_TOKEN='your-token'")
+    if not os.path.exists(args.image_path):
+        print(f"Error: Image file not found at {args.image_path}")
         sys.exit(1)
 
-    application = ApplicationBuilder().token(TOKEN).build()
+    print(f"Processing image: {args.image_path}")
+    try:
+        data = extract_structured_data(args.image_path)
 
-    application.add_handler(CommandHandler('start', start))
-    application.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+        # Save JSON output to dataset for future fine-tuning comparisons (like original bot)
+        basename = os.path.basename(args.image_path)
+        json_dataset_path = os.path.join(DATASET_DIR, f"data_{basename}.json")
+        with open(json_dataset_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
 
-    print("Bot started! Waiting for images...")
-    application.run_polling()
+        output_path = args.output
+        if not output_path:
+            if args.format == "json":
+                output_path = "output.json"
+            elif args.format == "csv":
+                output_path = "output.csv"
+            else:
+                output_path = "output.txt"
+
+        if args.format == "json":
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            with open(output_path, "w", encoding="utf-8") as f:
+                 json.dump(data, f, ensure_ascii=False, indent=2)
+            print(f"\nSaved JSON output to {output_path}")
+        elif args.format == "csv":
+            import csv
+            with open(output_path, "w", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerows(data)
+            print(f"\nSaved CSV output to {output_path}")
+        else:
+            formatted_text = format_data_for_cli(data)
+            print("\n--- Extracted Data ---\n")
+            print(formatted_text)
+            print("\n----------------------\n")
+            with open(output_path, "w", encoding="utf-8") as f:
+                f.write(formatted_text)
+            print(f"Saved Text output to {output_path}")
+
+    except Exception as e:
+        print(f"Error during OCR processing: {e}")
+        sys.exit(1)
+
+if __name__ == '__main__':
+    main()
